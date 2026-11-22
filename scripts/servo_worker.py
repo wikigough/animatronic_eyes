@@ -29,7 +29,6 @@ def _servo_eyelid_positions(eye_driver, ud, face_detected_bool):
         eyes_open_time_tracker = time.monotonic()
 
     if (time.monotonic() - eyes_open_time_tracker) <= OPEN_LID_TIMEOUT:
-
         # check if it's blink time and ovewrite default values if necessary
         if not blink_state:
             if (time.monotonic() - blink_time_tracker > BLINK_TIME_THRESHOLD):

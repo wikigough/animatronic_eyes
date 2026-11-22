@@ -24,7 +24,7 @@ def tracker_worker(current_angles, desired_angles, recognition_requests, recogni
                 ud_curr, lr_curr = current_angles[:]
 
             # now input this into per frame processing
-            ud_desired, lr_desired, processed_frame, sph_coords = ft.run_single_track(ud_curr, lr_curr)
+            ud_desired, lr_desired, rgb_frame, sph_coords = ft.run_single_track(ud_curr, lr_curr)
 
             # if face is found, push to desired coordinates
             if sph_coords:
@@ -35,14 +35,14 @@ def tracker_worker(current_angles, desired_angles, recognition_requests, recogni
             # if face is found, initiate request for recognition
             if sph_coords:
                 try:
-                    recognition_requests.put_nowait(processed_frame)
+                    recognition_requests.put_nowait(rgb_frame)
                 except Full:
                     # Drop this frame; recognition is already behind.
                     pass
 
             # if faces found, open eyes, otherwise close
             if sph_coords:
-                print("Face detected!")
+                # print("Face detected!")
                 face_detected.set()
             else:
                 face_detected.clear()

@@ -56,8 +56,8 @@ class FaceTracker():#
         self.picam2.configure(self.picam2.create_video_configuration(main={"format": 'XRGB8888', "size": (self.raw_frame_width, self.raw_frame_height)}))
         self.picam2.start()
 
-        # initialise variables
-        self.cv_scaler = 2 # default = 2
+        # initialise variables for face detection
+        self.cv_scaler = 4 # default = 2
         self.face_location_x_max = int(self.raw_frame_width / self.cv_scaler)
         self.face_location_y_max = int(self.raw_frame_height / self.cv_scaler)
         self.face_locations = []
@@ -67,6 +67,9 @@ class FaceTracker():#
         self.start_time = time.time()
         self.fps = 0
         self.fov = math.pi * 120/180
+
+        # initialise variables for face recognition
+        self.cv_scaler_recognition = 2
 
         # test only - YuNet
         SCRIPT_PATH = Path(__file__).resolve().parent
@@ -82,16 +85,18 @@ class FaceTracker():#
 
     def _process_frame(self, frame):
         # Resize the frame using cv_scaler to increase performance (less pixels processed, less time spent)
-        resized_frame = cv2.resize(frame, (0, 0), fx=(1/self.cv_scaler), fy=(1/self.cv_scaler))
+        resized_frame_tracker = cv2.resize(frame, (0, 0), fx=(1/self.cv_scaler), fy=(1/self.cv_scaler))
+        resized_frame_recognition = cv2.resize(frame, (0, 0), fx=(1/self.cv_scaler_recognition), fy=(1/self.cv_scaler_recognition))
 
         # Convert the image from BGR to RGB colour space, the facial recognition library uses RGB, OpenCV uses BGR
-        rgb_resized_frame = cv2.cvtColor(resized_frame, cv2.COLOR_BGR2RGB)
+        rgb_resized_frame_tracker = cv2.cvtColor(resized_frame_tracker, cv2.COLOR_BGR2RGB) # used for tracking
+        rgb_resized_frame_recognition = cv2.cvtColor(resized_frame_recognition, cv2.COLOR_BGR2RGB) # used for recognition 
 
         # Find all the faces in the current frame of video
         # self.face_locations = face_recognition.face_locations(rgb_resized_frame, number_of_times_to_upsample=0, model="hog")
 
         # Find all the faces - using FaceDetectorYN as a test - dont return just yet
-        _, faces = self.yn_detector.detect(rgb_resized_frame)
+        _, faces = self.yn_detector.detect(rgb_resized_frame_tracker)
 
         # convert to face_recognition.face_locations() friendly output, as rest of code was written given this
         self.face_locations = []
@@ -105,7 +110,7 @@ class FaceTracker():#
                 self.face_locations.append( (top, right, bottom, left) )
                 #print((top, right, bottom, left, face[14]))
 
-        return rgb_resized_frame
+        return rgb_resized_frame_recognition
 
     def _get_centres(self):
         # top left origin in frame.
@@ -226,7 +231,7 @@ class FaceTracker():#
 
             # desired angles
             lr = 180 - (theta + 90)
-            ud = ud_curr + phi
+            ud = ud_curr + phi        
 
         return ud, lr, processed_frame, sph_coords
 
