@@ -11,6 +11,8 @@ from picamera2 import Picamera2
 
 class FaceTracker():#
     '''
+        FRAME SPECIFICS:
+
         top left origin in frame.
         (top, right, bottom, left)
          
@@ -45,6 +47,7 @@ class FaceTracker():#
                 fraction                             # Confidence
             ]
 
+            
 
     '''
     def __init__(self):
@@ -71,7 +74,7 @@ class FaceTracker():#
         # initialise variables for face recognition
         self.cv_scaler_recognition = 2
 
-        # test only - YuNet
+        #YuNet
         SCRIPT_PATH = Path(__file__).resolve().parent
         MODEL_PATH = SCRIPT_PATH.parent / "tools" /  "face_detection_yunet_2023mar.onnx"
         self.yn_detector = cv2.FaceDetectorYN.create(
@@ -80,8 +83,14 @@ class FaceTracker():#
             (int(self.raw_frame_width / self.cv_scaler), int(self.raw_frame_height / self.cv_scaler)),
             score_threshold=0.65, # default = 65
             nms_threshold=0.3,
-            top_k=500,
+            top_k=500,  
         )
+
+        # initialise variables for face tracking.
+        self.face_tracker_list = []
+        self.face_tracker_list_max_sph_coords = 1000 # getting locations every 50ms - more than plenty to track given that recofnition takes typically ~1second.
+        self.face_tracker_list_max_faces = 20 # maximum of 50 faces able to be tracker per frame. This should be plenty for indoor small room use.
+        self.face_tracker_current_iterator = 0 # this goes up to self.face_tracker_list_max_sph_coords, at which point it then wraps around. 
 
     def _process_frame(self, frame):
         # Resize the frame using cv_scaler to increase performance (less pixels processed, less time spent)
@@ -97,6 +106,11 @@ class FaceTracker():#
 
         # Find all the faces - using FaceDetectorYN as a test - dont return just yet
         _, faces = self.yn_detector.detect(rgb_resized_frame_tracker)
+
+        # Go through a final filter of just selecting top 20 faces with highest confidence to not overload the face tracker. 
+        # OpenCV 4.5.5’s FaceDetectorYN returns the surviving detections in descending confidence order, so the first 20 are already the highest-scoring ones.
+        if faces is not None:
+            faces = faces[:self.face_tracker_list_max_faces]
 
         # convert to face_recognition.face_locations() friendly output, as rest of code was written given this
         self.face_locations = []
@@ -194,8 +208,158 @@ class FaceTracker():#
 
         return sph_coords
 
+    def _construct_new_entry(self, sph_coords):
+        """
+            example_output = { 
+                'name': 'unknown', 
+                'sph_coords' = [ (r_0, theta_0, phi_0), ... , (r_999, theta_999, phi_999)]  # note index is the global iterator
+                'is_tracked' = False,                                                   # only one is tracked by eyes at any one point.
+                'time_of_last_detection' = 2053.663812776                               # time.monotonic()
+                }
+            
+            note that this needs to be destroyed and memory freed up when not in use.
+        """
+
+        # name is unknown to start with. 
+        name = 'unknown'
+
+        # initialise sph_coords list of size of self.face_tracker_list_max_sph_coords and populate the first entry
+        sph_coords_list = [ (0,0,0) for _ in range(self.face_tracker_list_max_sph_coords)]  
+        sph_coords_list[self.face_tracker_current_iterator] = sph_coords
+
+        # load time_of_last_detection as time.monotonic()
+        time_of_last_detection = time.monotonic()
+
+        # return dict with the default name, first sph_coords populated, is_trcked = False and current time.
+        return dict(name = name, sph_coords = sph_coords_list, is_tracked = False, time_of_last_detection = time_of_last_detection)
+    
+    def _update_face_tracker_with_new_entry(self, face_index, sph_coord):
+        self.face_tracker_list[face_index]['sph_coords'][self.face_tracker_current_iterator] = sph_coord
+        self.face_tracker_list[face_index]['time_of_last_detection'] = time.monotonic()
+
+    def _update_face_tracker_with_previous_entry(self, face_index):
+        sph_coord = self.face_tracker_list[face_index]['sph_coords'][self._get_previous_index]
+        time_of_last_detection = self.face_tracker_list[face_index]['time_of_last_detection']
+
+        self.face_tracker_list[face_index]['sph_coords'][self.face_tracker_current_iterator] = sph_coord
+        self.face_tracker_list[face_index]['time_of_last_detection'] = time_of_last_detection
+
+
+    def _get_previous_index(self):
+        prev_index = self.face_tracker_current_iterator - 1
+        if prev_index < 0: 
+            prev_index = self.face_tracker_list_max_sph_coords - 1
+
+        return prev_index
+
+    def _pick_minimums(self, distance_errors):
+
+        # pick minimums
+        sorted_distance_errors = sorted(
+            (error, row_index, col_index)
+            for row_index, row in enumerate(distance_errors)
+            for col_index, error in enumerate(row)
+        )
+
+        used_rows = set()
+        used_cols = set()
+        minimums = []
+
+        for error, row_index, col_index in sorted_distance_errors:
+            if row_index in used_rows or col_index in used_cols:
+                continue
+
+            minimums.append((error, row_index, col_index))
+            used_rows.add(row_index)
+            used_cols.add(col_index)
+
+        unused_rows = [
+            row_index
+            for row_index in range(len(distance_errors))
+            if row_index not in used_rows
+        ]
+
+        # this returns [ (error, face_index, sph_coords_index),  (error, face_index, sph_coords_index), ...]
+        return minimums, unused_rows
+
+
+    
+    def _track_face_locations(self, sph_coords):
+        """
+            Get face spherical coords. 
+            Track location of each face based on how the sph_coords move around. 
+        """
+
+        # only start doing face tracking if we get sph_coords.
+        if len(sph_coords) != 0:
+
+            
+            if len(self.face_tracker_list) == 0:
+                # dump all the results in the tracker list. All are unknown at the moment until we return faces. 
+                for sph_coord in sph_coords:
+                    self.face_tracker_list.append(self._construct_new_entry(sph_coord))
+
+                # as default / initialisation, assign is_tracked to the first entry just to kick things off. 
+                self.face_tracker_list[0]['is_tracked'] = True
+                # return self.face_tracker_list[0]['sph_coods'][0]
+            else:
+                # this will be called most often whilst a face is present.
+                # there will be cases where our self.face_tracker_list will be bigger than sph_coords list and vice versa.
+                # iterate through sph_coords and see which one has the smallest error. 
+
+                distance_errors = []
+                for face in self.face_tracker_list:
+                    # get the current spherical coordinates. TODO: update with moving average instead.
+                    prev_index = self._get_previous_index()
+
+                    prev_r, prev_theta_deg, prev_phi_deg = face['sph_coords'][prev_index]
+                    prev_theta_rad = math.radians(prev_theta_deg)
+                    prev_phi_rad = math.radians(prev_phi_deg)
+
+                    # get the distance / error value for each face with all new spherical coordinates.
+                    distance_error_per_face = []
+                    for i in range(0, len(sph_coords)):
+                        test_r, test_theta_deg, test_phi_deg = sph_coords[i]
+                        test_theta_rad = math.radians(test_theta_deg)
+                        test_phi_rad = math.radians(test_phi_deg)
+                        distance = math.sqrt( 
+                            prev_r*prev_r 
+                            + test_r*test_r 
+                            - 2*prev_r*test_r*(
+                                math.sin(prev_theta_rad)*math.sin(test_theta_rad)*math.cos(prev_phi_rad - test_phi_rad) 
+                                + math.cos(prev_theta_rad)*math.cos(test_theta_rad)
+                            ) 
+                        )
+                        distance_error_per_face.append(distance)
+
+                    # append to an overall table of the distance / errors.
+                    distance_errors.append(distance_error_per_face)
+
+                # this returns [ (error, face_index, sph_coords_index)]
+                sorted_minimums, unused_face_indices = self._pick_minimums(distance_errors)
+                print(sorted_minimums)
+
+                # now finally update self.face_tracker_list
+                for row in sorted_minimums:
+                    self._update_face_tracker_with_new_entry(row[1], sph_coords[row[2]])
+
+                for face_index in unused_face_indices:
+                    self._update_face_tracker_with_previous_entry(face_index)
+
+    def _purge_lost_faces(self):
+        # next purge rows that have not been updated for a while
+        time_now = time.monotonic()
+        for face_index in range(0, len(self.face_tracker_list)):
+            delta_time = time_now - self.face_tracker_list[face_index]['time_of_last_detection']
+            if delta_time > 10:
+                print("purging ", self.face_tracker_list[face_index]['name'])
+                self.face_tracker_list.pop(face_index)
+
 
     def _calculate_fps(self):
+        """
+            For testing only. 
+        """
         self.frame_count += 1
         elapsed_time = time.time() - self.start_time
         if elapsed_time > 1:
@@ -220,18 +384,29 @@ class FaceTracker():#
         face_sizes = self._get_face_sizes()
         sph_coords = self._get_spherical_coords(centres, face_sizes)
 
-        # TODO: run face path tracker
+        # run face path tracker
+        self._track_face_locations(sph_coords)
+
+        # delete face tracker entries which havent been seen for a while
+        self._purge_lost_faces()
 
         # optional: get current fps
         current_fps = self._calculate_fps()
 
         if sph_coords:
             # Just use the first one on the list - TODO: update with facial recogntiion results
-            r, theta, phi = sph_coords[0]
+            r, theta, phi = sph_coords[0] # TODO: Comment out - test case only that bypasses facial recognition
+
 
             # desired angles
             lr = 180 - (theta + 90)
-            ud = ud_curr + phi        
+            ud = ud_curr + phi
+
+        # update the tracker iterator - note this is initialised at 0
+        if self.face_tracker_current_iterator < (self.face_tracker_list_max_sph_coords - 1):
+            self.face_tracker_current_iterator+=1
+        else:
+            self.face_tracker_current_iterator = 0
 
         return ud, lr, processed_frame, sph_coords
 

@@ -171,7 +171,7 @@ class EyeDriver():
             correction = self.kp * error + self.ki * integral +self.kd * derivative
 
             # Limit how far the servo can move per update.
-            correction = max(-10.0, min(10.0, correction))
+            correction = max(-20.0, min(20.0, correction))
             commanded_angle = current_angle + correction
             commanded_angle = max(self.json_data["eyes"][eye_id]["min"], min(self.json_data["eyes"][eye_id]["max"], commanded_angle))
         

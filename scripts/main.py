@@ -3,6 +3,8 @@ from servo_worker import servo_worker
 from tracker_worker import tracker_worker
 from recognition_worker import recognition_worker
 
+MAJOR_VERSION = 1
+MAJOR_VERSION = 0
 
 class EyeBalls():
 
@@ -55,6 +57,7 @@ class EyeBalls():
 
     def run(self):
         try: 
+            print("Welcome to EyePi tracker version ", MAJOR_VERSION, ".", MAJOR_VERSION, "!")
             print("initalising all the workers...")
             self.servo.start()
             self.tracker.start()
